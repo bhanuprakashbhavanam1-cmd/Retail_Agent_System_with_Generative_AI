@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ApiError,
-  clearChatHistory,
-  fetchChatHistory,
+  deleteSession,
   fetchCurrentUser,
   fetchHealth,
+  fetchSessionMessages,
+  fetchSessions,
   loginRequest,
   streamChatMessage,
 } from "./api";
@@ -31,9 +32,12 @@ export function App() {
   const [health, setHealth] = useState(null);
   const [healthError, setHealthError] = useState("");
 
+  const [sessions, setSessions] = useState([]);
+  const [activeSessionId, setActiveSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
-  const [clearingHistory, setClearingHistory] = useState(false);
+  const [deletingSessionId, setDeletingSessionId] = useState(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingProgress, setStreamingProgress] = useState(null);
   const [chatError, setChatError] = useState("");
@@ -66,6 +70,8 @@ export function App() {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     setToken("");
     setUser(null);
+    setSessions([]);
+    setActiveSessionId(null);
     setMessages([]);
     setStreamingProgress(null);
     setIsStreaming(false);
@@ -73,11 +79,15 @@ export function App() {
     setSessionNotice(notice);
   }, []);
 
-  const loadHistory = useCallback(
-    async (activeToken) => {
+  const loadSessionMessages = useCallback(
+    async (activeToken, sessionId) => {
+      if (!sessionId) {
+        setMessages([]);
+        return;
+      }
       setLoadingHistory(true);
       try {
-        const data = await fetchChatHistory(activeToken);
+        const data = await fetchSessionMessages(activeToken, sessionId);
         const formatted = (data.messages || []).map((msg, idx) => ({
           id: `${msg.created_at || "hist"}-${idx}`,
           question: msg.question,
@@ -90,13 +100,46 @@ export function App() {
         if (err instanceof ApiError && err.status === 401) {
           clearSession("Your session expired. Please sign in again.");
         } else {
-          setChatError(err?.message || "Could not load conversation history.");
+          setChatError(err?.message || "Could not load conversation messages.");
         }
       } finally {
         setLoadingHistory(false);
       }
     },
     [clearSession]
+  );
+
+  const loadSessions = useCallback(
+    async (activeToken, preferredSessionId = undefined) => {
+      setLoadingSessions(true);
+      try {
+        const data = await fetchSessions(activeToken);
+        const list = data.sessions || [];
+        setSessions(list);
+        if (preferredSessionId !== undefined) {
+          return list;
+        }
+        if (list.length > 0) {
+          const initialId = list[0].session_id;
+          setActiveSessionId(initialId);
+          await loadSessionMessages(activeToken, initialId);
+        } else {
+          setActiveSessionId(null);
+          setMessages([]);
+        }
+        return list;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          clearSession("Your session expired. Please sign in again.");
+        } else {
+          setChatError(err?.message || "Could not load conversations.");
+        }
+        return [];
+      } finally {
+        setLoadingSessions(false);
+      }
+    },
+    [clearSession, loadSessionMessages]
   );
 
   useEffect(() => {
@@ -112,7 +155,7 @@ export function App() {
         const profile = await fetchCurrentUser(token);
         if (cancelled) return;
         setUser(profile);
-        await loadHistory(token);
+        await loadSessions(token);
       } catch (err) {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
@@ -131,7 +174,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [token, loadHistory, clearSession]);
+  }, [token, loadSessions, clearSession]);
 
   async function handleLogin(email, password) {
     const result = await loginRequest(email, password);
@@ -140,6 +183,49 @@ export function App() {
     setChatError("");
     setUser(result.user);
     setToken(result.access_token);
+  }
+
+  function handleNewChat() {
+    if (isStreaming) return;
+    setChatError("");
+    setActiveSessionId(null);
+    setMessages([]);
+  }
+
+  async function handleSelectSession(sessionId) {
+    if (!token || isStreaming || sessionId === activeSessionId) return;
+    setChatError("");
+    setActiveSessionId(sessionId);
+    await loadSessionMessages(token, sessionId);
+  }
+
+  async function handleDeleteSession(sessionId) {
+    if (!token || !sessionId || isStreaming || deletingSessionId) return;
+    setChatError("");
+    setDeletingSessionId(sessionId);
+    try {
+      await deleteSession(token, sessionId);
+      const remaining = sessions.filter((s) => s.session_id !== sessionId);
+      setSessions(remaining);
+      if (activeSessionId === sessionId) {
+        if (remaining.length > 0) {
+          const nextId = remaining[0].session_id;
+          setActiveSessionId(nextId);
+          await loadSessionMessages(token, nextId);
+        } else {
+          setActiveSessionId(null);
+          setMessages([]);
+        }
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearSession("Your session expired. Please sign in again.");
+        return;
+      }
+      setChatError(err?.message || "Could not delete conversation.");
+    } finally {
+      setDeletingSessionId(null);
+    }
   }
 
   async function handleSendMessage(questionText) {
@@ -152,6 +238,7 @@ export function App() {
       question: questionText,
       answer: null,
       intent: "",
+      sources: [],
       created_at: new Date().toISOString(),
     };
 
@@ -166,6 +253,7 @@ export function App() {
 
     try {
       const finalEvent = await streamChatMessage(token, questionText, {
+        sessionId: activeSessionId,
         onProgress: (event) => {
           setStreamingProgress((prev) => {
             const completed = new Set(prev?.completedAgents || []);
@@ -185,6 +273,11 @@ export function App() {
         },
       });
 
+      const resolvedSessionId = finalEvent.session_id || activeSessionId;
+      if (resolvedSessionId) {
+        setActiveSessionId(resolvedSessionId);
+      }
+
       setMessages((prev) =>
         prev.map((item) =>
           item.id === tempId
@@ -193,11 +286,17 @@ export function App() {
                 answer: finalEvent.answer,
                 intent: finalEvent.intent,
                 llm_mode: finalEvent.llm_mode,
+                sources: finalEvent.sources || [],
+                agent: finalEvent.agent,
                 created_at: new Date().toISOString(),
               }
             : item
         )
       );
+
+      // Refresh sessions so new or renamed session appears in sidebar
+      const freshSessions = await fetchSessions(token);
+      setSessions(freshSessions.sessions || []);
     } catch (err) {
       setMessages((prev) => prev.filter((item) => item.id !== tempId));
 
@@ -209,24 +308,6 @@ export function App() {
     } finally {
       setIsStreaming(false);
       setStreamingProgress(null);
-    }
-  }
-
-  async function handleClearHistory() {
-    if (!token || isStreaming || clearingHistory) return;
-    setChatError("");
-    setClearingHistory(true);
-    try {
-      await clearChatHistory(token);
-      setMessages([]);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        clearSession("Your session expired. Please sign in again.");
-        return;
-      }
-      setChatError(err?.message || "Could not clear conversation history.");
-    } finally {
-      setClearingHistory(false);
     }
   }
 
@@ -262,27 +343,35 @@ export function App() {
             onToggleTheme={toggleTheme}
             onSignOut={() => clearSession("")}
             onSessionExpired={(msg) => clearSession(msg)}
+            activeSessionId={activeSessionId}
             chatMessages={messages}
             streamingProgress={streamingProgress}
             isStreaming={isStreaming}
             chatError={chatError}
             onSendMessage={handleSendMessage}
-            onClearHistory={handleClearHistory}
-            clearingHistory={clearingHistory}
+            onDeleteSession={handleDeleteSession}
+            deletingSessionId={deletingSessionId}
             onDismissChatError={() => setChatError("")}
           />
         ) : (
           <ChatView
+            token={token}
             user={user}
+            sessions={sessions}
+            activeSessionId={activeSessionId}
             messages={messages}
+            loadingSessions={loadingSessions}
             loadingHistory={loadingHistory}
-            clearingHistory={clearingHistory}
+            deletingSessionId={deletingSessionId}
             streamingProgress={streamingProgress}
             isStreaming={isStreaming}
             error={chatError}
+            onSelectSession={handleSelectSession}
+            onNewChat={handleNewChat}
+            onDeleteSession={handleDeleteSession}
             onSendMessage={handleSendMessage}
-            onClearHistory={handleClearHistory}
             onDismissError={() => setChatError("")}
+            onSessionExpired={(msg) => clearSession(msg)}
             onSignOut={() => clearSession("")}
             health={health}
             onRefreshHealth={loadHealth}

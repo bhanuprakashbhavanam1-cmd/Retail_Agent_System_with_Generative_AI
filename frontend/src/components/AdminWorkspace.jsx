@@ -15,6 +15,7 @@ import {
   ArrowUpIcon,
   CheckIcon,
   ChevronDownIcon,
+  FileTextIcon,
   IntentIcon,
   LayoutGridIcon,
   LogOutIcon,
@@ -64,6 +65,13 @@ function formatTime(isoString) {
   }
 }
 
+function getEngineName(health) {
+  if (!health) return "offline";
+  if (health.llm_mode === "openai") return health.openai_model || "gpt-4o-mini";
+  if (health.llm_mode === "gemini") return health.gemini_model || "gemini";
+  return "local-demo";
+}
+
 export function AdminWorkspace({
   token,
   user,
@@ -73,13 +81,14 @@ export function AdminWorkspace({
   onToggleTheme,
   onSignOut,
   onSessionExpired,
+  activeSessionId,
   chatMessages,
   streamingProgress,
   isStreaming,
   chatError,
   onSendMessage,
-  onClearHistory,
-  clearingHistory,
+  onDeleteSession,
+  deletingSessionId,
   onDismissChatError,
 }) {
   const [activeTab, setActiveTab] = useState("overview");
@@ -364,6 +373,7 @@ export function AdminWorkspace({
     1,
     ...(overview?.chats_by_intent?.map((i) => i.count) || [1])
   );
+  const engineLabel = getEngineName(health);
 
   return (
     <div className={`gpt-workspace ${sidebarOpen ? "sidebar-open" : "sidebar-closed"}`}>
@@ -467,13 +477,7 @@ export function AdminWorkspace({
                   aria-hidden="true"
                 />
                 <span className="model-selector-name">Admin Console</span>
-                <span className="model-selector-sub">
-                  {health
-                    ? health.llm_mode === "gemini"
-                      ? health.gemini_model
-                      : "local-demo"
-                    : "offline"}
-                </span>
+                <span className="model-selector-sub">{engineLabel}</span>
                 <ChevronDownIcon size={13} />
               </button>
 
@@ -497,9 +501,7 @@ export function AdminWorkspace({
                     <div className="popover-grid">
                       <div className="popover-row">
                         <span>Engine</span>
-                        <strong>
-                          {health.llm_mode === "gemini" ? health.gemini_model : "local-demo"}
-                        </strong>
+                        <strong>{engineLabel}</strong>
                       </div>
                       <div className="popover-row">
                         <span>Customers</span>
@@ -530,7 +532,7 @@ export function AdminWorkspace({
               </div>
             )}
 
-            {activeTab === "copilot" && chatMessages.length > 0 && (
+            {activeTab === "copilot" && activeSessionId && chatMessages.length > 0 && (
               <button
                 type="button"
                 className={`clear-btn ${confirmClear ? "is-confirming" : ""}`}
@@ -540,13 +542,13 @@ export function AdminWorkspace({
                     return;
                   }
                   setConfirmClear(false);
-                  await onClearHistory?.();
+                  await onDeleteSession?.(activeSessionId);
                 }}
-                disabled={isStreaming || clearingHistory}
+                disabled={isStreaming || Boolean(deletingSessionId)}
               >
                 <TrashIcon size={14} />
                 <span className="clear-label">
-                  {clearingHistory ? "Clearing…" : confirmClear ? "Confirm?" : "Clear"}
+                  {deletingSessionId ? "Clearing…" : confirmClear ? "Confirm?" : "Clear"}
                 </span>
               </button>
             )}
@@ -1212,7 +1214,7 @@ export function AdminWorkspace({
                     <div>
                       <h1 className="admin-title">Store Policies</h1>
                       <p className="admin-subtitle">
-                        Edit the knowledge base used by Returns and Policy LangGraph agents in real time.
+                        Edit the knowledge base used by Returns and Policy LangGraph RAG agents in real time.
                       </p>
                     </div>
                   </div>
@@ -1282,6 +1284,24 @@ export function AdminWorkspace({
                             </div>
                             <div className="gpt-assistant-content glass-panel">
                               <div className="gpt-assistant-body">{item.answer}</div>
+                              {Array.isArray(item.sources) && item.sources.length > 0 && (
+                                <div className="source-chips">
+                                  {item.sources.map((src, idx) => (
+                                    <span
+                                      key={`${src.type || "src"}-${src.id || idx}`}
+                                      className="source-chip"
+                                    >
+                                      <FileTextIcon size={11} />
+                                      <span>{src.title || src.type}</span>
+                                      {typeof src.score === "number" && (
+                                        <span className="source-score">
+                                          {src.score.toFixed(2)}
+                                        </span>
+                                      )}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                               <div className="gpt-assistant-footer">
                                 <span className="intent-badge">
                                   <IntentIcon intent={item.intent} size={11} />

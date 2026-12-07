@@ -16,6 +16,17 @@ const DEMO_ACCOUNTS = [
   },
 ];
 
+function formatEngineLabel(health) {
+  if (!health) return "Local demo mode";
+  if (health.llm_mode === "openai") {
+    return `OpenAI (${health.openai_model || "gpt-4o-mini"})`;
+  }
+  if (health.llm_mode === "gemini") {
+    return `Gemini (${health.gemini_model})`;
+  }
+  return "Local demo mode";
+}
+
 export function LoginView({
   onLogin,
   health,
@@ -168,11 +179,8 @@ export function LoginView({
           />
           {health ? (
             <span>
-              API connected ·{" "}
-              {health.llm_mode === "gemini"
-                ? `Gemini (${health.gemini_model})`
-                : "Local demo mode"}{" "}
-              · {health.data?.orders?.toLocaleString() ?? "1,000"} orders indexed
+              API connected · {formatEngineLabel(health)} ·{" "}
+              {health.data?.orders?.toLocaleString() ?? "1,000"} orders indexed
             </span>
           ) : (
             <span>{healthError || "Connecting to support backend…"}</span>
