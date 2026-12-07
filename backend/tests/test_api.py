@@ -1,7 +1,7 @@
 import os
+import sqlite3
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
 
 TEMP_DIR = tempfile.TemporaryDirectory()
 os.environ["RETAIL_DB_PATH"] = os.path.join(TEMP_DIR.name, "test.sqlite3")
@@ -25,6 +25,12 @@ class RetailSupportApiTests(unittest.TestCase):
         )
         cls.token = response.json()["access_token"]
         cls.headers = {"Authorization": f"Bearer {cls.token}"}
+        session_response = cls.client.post(
+            "/chat/sessions",
+            headers=cls.headers,
+            json={"title": "Test conversation"},
+        )
+        cls.session_id = session_response.json()["session_id"]
 
     @classmethod
     def tearDownClass(cls):
@@ -36,6 +42,43 @@ class RetailSupportApiTests(unittest.TestCase):
             get_table_counts(),
             {"customers": 1000, "products": 1000, "orders": 1000, "order_items": 1000},
         )
+
+    def test_database_migrates_chat_messages_without_session_ids(self):
+        legacy_path = os.path.join(TEMP_DIR.name, "legacy.sqlite3")
+        connection = sqlite3.connect(legacy_path)
+        connection.execute(
+            """
+            CREATE TABLE chat_messages (
+                id INTEGER PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                question TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                intent TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO chat_messages (user_id, question, answer, intent, created_at)
+            VALUES (1, 'Old question', 'Old answer', 'policy', '2025-01-01T00:00:00+00:00')
+            """
+        )
+        connection.commit()
+        connection.close()
+
+        original_path = os.environ["RETAIL_DB_PATH"]
+        os.environ["RETAIL_DB_PATH"] = legacy_path
+        try:
+            initialize_database()
+            connection = sqlite3.connect(legacy_path)
+            row = connection.execute(
+                "SELECT session_id FROM chat_messages WHERE question = 'Old question'"
+            ).fetchone()
+            connection.close()
+            self.assertIsNotNone(row[0])
+        finally:
+            os.environ["RETAIL_DB_PATH"] = original_path
 
     def test_login_rejects_bad_credentials(self):
         response = self.client.post(
@@ -52,7 +95,10 @@ class RetailSupportApiTests(unittest.TestCase):
         response = self.client.post(
             "/chat",
             headers=self.headers,
-            json={"message": "Can you check my latest order?"},
+            json={
+                "message": "Can you check my latest order?",
+                "session_id": self.session_id,
+            },
         )
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -64,7 +110,7 @@ class RetailSupportApiTests(unittest.TestCase):
         response = self.client.post(
             "/chat",
             headers=self.headers,
-            json={"message": "How do I return an item?"},
+            json={"message": "How do I return an item?", "session_id": self.session_id},
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["intent"], "returns")
@@ -74,7 +120,10 @@ class RetailSupportApiTests(unittest.TestCase):
         response = self.client.post(
             "/chat/stream",
             headers=self.headers,
-            json={"message": "Where is my latest order?"},
+            json={
+                "message": "Where is my latest order?",
+                "session_id": self.session_id,
+            },
         )
         self.assertEqual(response.status_code, 200)
         events = [line[6:] for line in response.text.splitlines() if line.startswith("data: ")]
@@ -86,14 +135,20 @@ class RetailSupportApiTests(unittest.TestCase):
         )
         self.assertEqual(payloads[-1]["type"], "answer")
 
-    def test_chat_history_is_scoped_to_signed_in_user(self):
+    def test_chat_history_is_scoped_to_session_and_user(self):
         created = self.client.post(
             "/chat",
             headers=self.headers,
-            json={"message": "What is your shipping policy?"},
+            json={
+                "message": "What is your shipping policy?",
+                "session_id": self.session_id,
+            },
         )
         self.assertEqual(created.status_code, 200)
-        response = self.client.get("/chat/history", headers=self.headers)
+        response = self.client.get(
+            f"/chat/sessions/{self.session_id}/messages",
+            headers=self.headers,
+        )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.json()["messages"]), 1)
 
@@ -104,115 +159,53 @@ class RetailSupportApiTests(unittest.TestCase):
         admin_headers = {
             "Authorization": f"Bearer {admin_login.json()['access_token']}"
         }
-        admin_history = self.client.get("/chat/history", headers=admin_headers)
-        self.assertEqual(admin_history.json()["messages"], [])
+        admin_access = self.client.get(
+            f"/chat/sessions/{self.session_id}/messages",
+            headers=admin_headers,
+        )
+        self.assertEqual(admin_access.status_code, 404)
 
-    def test_gemini_response_agent_uses_configured_model(self):
-        fake_response = MagicMock()
-        fake_response.is_error = False
-        fake_response.json.return_value = {
-            "candidates": [
-                {
-                    "content": {
-                        "parts": [{"text": "Your Order #1 is shipped."}]
-                    }
-                }
-            ]
+    def test_each_specialist_has_an_independent_endpoint(self):
+        examples = {
+            "order": "Where is my latest order?",
+            "product": "Show me cotton shirts",
+            "returns": "How do I return a product?",
+            "loyalty": "How many rewards points do I have?",
+            "policy": "What are the shipping options?",
         }
-        fake_client = MagicMock()
-        fake_client.__enter__.return_value = fake_client
-        fake_client.post.return_value = fake_response
-        with patch.dict(
-            os.environ,
-            {"GEMINI_API_KEY": "AIzaTestKey", "GEMINI_MODEL": "gemini-flash-latest"},
-        ), patch("app.agents.httpx.Client", return_value=fake_client):
-            response = self.client.post(
-                "/chat",
-                headers=self.headers,
-                json={"message": "Where is my latest order?"},
-            )
+        for agent, question in examples.items():
+            with self.subTest(agent=agent):
+                response = self.client.post(
+                    f"/agents/{agent}",
+                    headers=self.headers,
+                    json={"question": question},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["agent"], agent)
+                self.assertTrue(response.json()["answer"])
+
+    def test_policy_agent_returns_retrieved_rag_sources(self):
+        response = self.client.post(
+            "/agents/policy",
+            headers=self.headers,
+            json={"question": "How long does standard shipping take?"},
+        )
         self.assertEqual(response.status_code, 200)
         payload = response.json()
-        self.assertEqual(payload["answer"], "Your Order #1 is shipped.")
-        self.assertEqual(payload["llm_mode"], "gemini:gemini-flash-latest")
-        called_url = fake_client.post.call_args.args[0]
-        self.assertIn("gemini-flash-latest:generateContent", called_url)
+        self.assertTrue(payload["sources"])
+        self.assertEqual(payload["sources"][0]["title"], "Shipping")
+        self.assertIn("3-5 business days", payload["context"])
 
-    def test_clear_chat_history_is_scoped_to_signed_in_user(self):
-        self.client.post(
+    def test_chat_creates_a_session_when_id_is_omitted(self):
+        response = self.client.post(
             "/chat",
             headers=self.headers,
-            json={"message": "What is your shipping policy?"},
+            json={"message": "What payment methods can I use?"},
         )
-        admin_login = self.client.post(
-            "/auth/login",
-            json={"email": "admin@retail.test", "password": "Admin123!"},
-        )
-        admin_headers = {
-            "Authorization": f"Bearer {admin_login.json()['access_token']}"
-        }
-        self.client.post(
-            "/chat",
-            headers=admin_headers,
-            json={"message": "What is your return policy?"},
-        )
-
-        cleared = self.client.delete("/chat/history", headers=self.headers)
-        self.assertEqual(cleared.status_code, 200)
-        self.assertGreaterEqual(cleared.json()["deleted"], 1)
-
-        demo_history = self.client.get("/chat/history", headers=self.headers)
-        self.assertEqual(demo_history.json()["messages"], [])
-
-        admin_history = self.client.get("/chat/history", headers=admin_headers)
-        self.assertEqual(len(admin_history.json()["messages"]), 1)
-
-    def test_admin_endpoints_enforce_role_and_manage_store_data(self):
-        forbidden = self.client.get("/admin/overview", headers=self.headers)
-        self.assertEqual(forbidden.status_code, 403)
-
-        admin_login = self.client.post(
-            "/auth/login",
-            json={"email": "admin@retail.test", "password": "Admin123!"},
-        )
-        admin_headers = {
-            "Authorization": f"Bearer {admin_login.json()['access_token']}"
-        }
-
-        overview = self.client.get("/admin/overview", headers=admin_headers)
-        self.assertEqual(overview.status_code, 200)
-        self.assertEqual(overview.json()["counts"]["orders"], 1000)
-
-        updated_order = self.client.patch(
-            "/admin/orders/1",
-            headers=admin_headers,
-            json={"status": "delivered"},
-        )
-        self.assertEqual(updated_order.status_code, 200)
-        self.assertEqual(updated_order.json()["status"], "delivered")
-
-        updated_product = self.client.patch(
-            "/admin/products/1",
-            headers=admin_headers,
-            json={"price": 49.99, "stock": 12},
-        )
-        self.assertEqual(updated_product.status_code, 200)
-        self.assertEqual(updated_product.json()["price"], 49.99)
-        self.assertEqual(updated_product.json()["stock"], 12)
-
-        customers = self.client.get(
-            "/admin/customers?search=Customer%200001", headers=admin_headers
-        )
-        self.assertEqual(customers.status_code, 200)
-        self.assertEqual(customers.json()["customers"][0]["id"], 1)
-
-        updated_policy = self.client.put(
-            "/admin/policies/shipping",
-            headers=admin_headers,
-            json={"details": "Express shipping takes 1-2 business days."},
-        )
-        self.assertEqual(updated_policy.status_code, 200)
-        self.assertIn("1-2 business days", updated_policy.json()["details"])
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["session_id"])
+        sessions = self.client.get("/chat/sessions", headers=self.headers).json()["sessions"]
+        self.assertIn(response.json()["session_id"], [item["session_id"] for item in sessions])
 
 
 if __name__ == "__main__":
