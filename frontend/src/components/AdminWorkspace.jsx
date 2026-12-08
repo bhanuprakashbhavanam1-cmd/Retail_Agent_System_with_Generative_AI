@@ -72,6 +72,14 @@ function getEngineName(health) {
   return "local-demo";
 }
 
+function formatRagStrategy(info) {
+  const strategy = info?.rag_strategy
+    ? info.rag_strategy.charAt(0).toUpperCase() + info.rag_strategy.slice(1)
+    : "Hybrid";
+  const index = info?.rag_mode === "chroma" ? "Chroma" : "TF-IDF";
+  return `${strategy} (${index})`;
+}
+
 export function AdminWorkspace({
   token,
   user,
@@ -374,6 +382,7 @@ export function AdminWorkspace({
     ...(overview?.chats_by_intent?.map((i) => i.count) || [1])
   );
   const engineLabel = getEngineName(health);
+  const ragLabel = formatRagStrategy(overview || health);
 
   return (
     <div className={`gpt-workspace ${sidebarOpen ? "sidebar-open" : "sidebar-closed"}`}>
@@ -505,9 +514,7 @@ export function AdminWorkspace({
                       </div>
                       <div className="popover-row">
                         <span>Policy RAG</span>
-                        <strong>
-                          {health.rag_mode === "chroma" ? "Chroma Vector" : "TF-IDF SQLite"}
-                        </strong>
+                        <strong>{formatRagStrategy(health)}</strong>
                       </div>
                       <div className="popover-row">
                         <span>Customers</span>
@@ -642,9 +649,7 @@ export function AdminWorkspace({
                       </strong>
                       <span className="kpi-meta">
                         {overview
-                          ? `${overview.low_stock_count} low-stock · ${
-                              overview.rag_mode === "chroma" ? "Chroma Vector" : "TF-IDF SQLite"
-                            }`
+                          ? `${overview.low_stock_count} low-stock · ${ragLabel}`
                           : "—"}
                       </span>
                     </div>
@@ -1224,10 +1229,8 @@ export function AdminWorkspace({
                     <div>
                       <h1 className="admin-title">Store Policies</h1>
                       <p className="admin-subtitle">
-                        Edit SQLite store policies for TF-IDF retrieval. Active RAG:{" "}
-                        <strong>
-                          {overview?.rag_mode === "chroma" ? "Chroma Vector Index" : "TF-IDF SQLite"}
-                        </strong>
+                        Edit SQLite store policies for retrieval. Active RAG:{" "}
+                        <strong>{ragLabel}</strong>
                         {overview?.embedding_model ? ` (${overview.embedding_model})` : ""}.
                       </p>
                     </div>

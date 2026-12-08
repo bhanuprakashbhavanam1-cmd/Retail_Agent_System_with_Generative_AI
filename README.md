@@ -24,7 +24,7 @@ A runnable retail customer-support demo built with React, FastAPI, LangGraph, an
 - A post-login workspace with Overview, Support chat, Agent workspace, and per-user saved conversations.
 - SQLite-backed account records, hashed passwords, bearer authentication, UUID conversation sessions, synthetic retail data, and session-scoped chat history.
 - Customer-scoped order lookup, product catalog matching, return/refund guidance, loyalty disclaimer, and store-policy information.
-- Policy and returns agents retrieve relevant documents with TF-IDF similarity and pass retrieved policy text and source references to the answer generator.
+- Policy and returns agents retrieve relevant documents using selectable semantic, keyword, or hybrid RAG strategies, then pass policy text and source references to the answer generator.
 - Separate authenticated FastAPI endpoints to call each specialist directly.
 - The frontend opens directly into the authenticated support workspace after session validation and shows a clear loading/error state instead of briefly reverting to the login form.
 - Optional Gemini `generateContent` responses; local demo responses work without an API key.
@@ -77,36 +77,50 @@ sequenceDiagram
     participant API as FastAPI
     participant DB as SQLite
     participant Graph as LangGraph
-    participant Model as Gemini Optional
+    participant RAG as Chroma / TF-IDF
+    participant Model as Gemini (optional)
 
     Customer->>UI: Sign in
     UI->>API: POST /auth/login
-    API->>DB: Retrieve stored password hash
-    DB-->>API: Return stored password hash
-    API->>API: Verify password hash
-    API->>API: Generate session token
-    API->>DB: Store session token hash
+    API->>DB: Verify password hash
+    API->>DB: Store token hash
     API-->>UI: Return Bearer access token
 
     Customer->>UI: Send support question
     UI->>API: POST /chat/stream with Bearer token
-    API->>DB: Resolve authenticated user and customer
-    DB-->>API: Return authenticated customer details
+    Note over UI,API: Optional session_id
 
-    API->>Graph: Invoke graph with customer_id and question
-    Graph-->>API: Completed node update
-    API-->>UI: Send SSE progress event
+    API->>DB: Resolve user
+    API->>DB: Validate or create chat session
+    API->>Graph: Stream graph with customer_id, question and session_id
 
-    Graph->>DB: Read order, product, and policy data
-    DB-->>Graph: Return relevant business data
+    Graph-->>API: Node update (intent_agent)
+    API-->>UI: SSE progress event
 
-    Graph->>Model: Generate grounded response if API key is configured
-    Model-->>Graph: Return generated answer
+    opt Order or product specialist selected
+        Graph->>DB: Read order or product data
+    end
 
-    Graph-->>API: Return final answer, intent, and model mode
-    API-->>UI: Send SSE final answer event
-    API->>DB: Save question and answer to chat history
-    DB-->>API: Confirm chat history saved
+    opt Policy or returns specialist selected
+        Graph->>RAG: Retrieve relevant passages and sources
+    end
+
+    Graph-->>API: Node update (selected specialist)
+    API-->>UI: SSE progress event
+
+    opt GEMINI_API_KEY is configured
+        Graph->>Model: Generate grounded response
+        Model-->>Graph: Return answer text
+    end
+
+    Graph-->>API: Node update (response_agent)
+    API-->>UI: SSE progress event
+
+    Graph-->>API: Final answer, intent, agent, sources, model mode and session_id
+    API-->>UI: SSE final answer event
+
+    API->>DB: Save message to session_id
+    API->>DB: Update chat_sessions
 ```
 
 ## Agent reference
@@ -152,7 +166,21 @@ All nodes receive the current `SupportState`; the table lists the fields each no
 | Loyalty | `backend/app/agents/loyalty_agent.py` | `backend/app/prompts/loyalty.txt` | Demo capability statement; no balance data |
 | Store policy | `backend/app/agents/policy_agent.py` | `backend/app/prompts/policy.txt` | Retrieved policy passages |
 
-`backend/app/policy_retrieval.py` implements the local RAG retriever. It reads policy documents from `support_policies`, computes character n-gram TF-IDF vectors for the question and documents, ranks by cosine similarity, and returns matching text with IDs, topics, and scores. The matched text is passed as grounding context to the response writer; source references are returned to the API and displayed in the UI. No external vector database or embedding service is required.
+`backend/app/policy_retrieval.py` dispatches to three independent retrieval strategies in `backend/app/rag/`:
+
+- **Semantic** (`semantic_rag.py`): searches the persisted Chroma vector index, using the configured sentence-transformers embedding model.
+- **Keyword** (`keyword_rag.py`): ranks indexed PDF chunks or SQLite policy rows with character n-gram TF-IDF.
+- **Hybrid** (`hybrid_rag.py`): combines semantic and keyword rankings with reciprocal-rank fusion.
+
+All strategies return policy text, source metadata, and relevance scores. The policy agent adds the retrieved text to the grounded response context; source references are returned by the API and displayed in the UI. If the PDF vector index is not present, semantic retrieval remains available through the existing SQLite/TF-IDF fallback.
+
+To index policy PDFs, place them in `backend/data/policies/<intent>/` (`order`, `product`, `returns`, `loyalty`, or `policy`), then run from the backend directory:
+
+```shell
+python scripts/ingest_policies.py
+```
+
+Ingestion extracts and chunks PDF text, embeds it with `EMBEDDING_MODEL`, and replaces the corresponding persistent Chroma intent collections. Configure `POLICY_RAG_MODEL` as `semantic`, `keyword`, or `hybrid`; the default is `hybrid`.
 
 ### Intent matching rules
 
@@ -213,7 +241,7 @@ The response contains `agent`, `answer`, `context`, `sources`, and `llm_mode`. A
 
 - Python 3.10+
 - Node.js 18+ and npm
-- `scikit-learn` (installed from `backend/requirements.txt`) for local TF-IDF policy retrieval
+- Python dependencies in `backend/requirements.txt`, including scikit-learn, ChromaDB, pypdf, and sentence-transformers for policy RAG
 - Gemini API key only if model-generated responses are desired
 
 Open two PowerShell terminals from the project folder.
@@ -238,7 +266,7 @@ GEMINI_MODEL=gemini-flash-lite-latest
 Do not commit or share `.env`; it is excluded from version control. Start FastAPI:
 
 ```powershell
-python -m uvicorn app.main:app --reload
+uvicorn app.main:app --reload
 ```
 
 The service is at <http://127.0.0.1:8000>; interactive API docs are at <http://127.0.0.1:8000/docs>. Startup creates `backend/data/retail.db` and seeds it if its customer table is empty.
@@ -316,8 +344,12 @@ Tests cover seeded row counts, legacy database migration, invalid login, protect
 | Variable | Default | Description |
 |---|---|---|
 | `GEMINI_API_KEY` | unset | Enables Gemini model-generated responses. Keep secret. |
-| `GEMINI_MODEL` | `gemini-flash-lite-latest` | Gemini model name available to the API key. |
+| `GEMINI_MODEL` | `gemini-flash-latest` | Gemini model name available to the API key. |
+| `GEMINI_TIMEOUT_SECONDS` | `7` | Upstream Gemini request timeout in seconds. |
 | `RETAIL_DB_PATH` | `backend/data/retail.db` | SQLite file location. |
+| `POLICY_RAG_MODEL` | `hybrid` | Policy retrieval strategy: `semantic`, `keyword`, or `hybrid`. |
+| `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Sentence-transformers model used to embed and query policy PDFs. |
+| `CHROMA_PERSIST_DIRECTORY` | `backend/data/chroma` | Persistent Chroma vector-index directory. |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins. |
 
 `backend/.env.example` lists the supported settings. The application sends the Gemini key only to `https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`. If the key is absent, `/health` reports `local-demo`; with a key, it reports `gemini`.
@@ -337,9 +369,13 @@ retail-support-chatbot/
 │   │   │   ├── returns_agent.py
 │   │   │   ├── loyalty_agent.py
 │   │   │   └── policy_agent.py
+│   │   ├── rag/            # Semantic, keyword, and hybrid policy retrieval models
+│   │   │   ├── semantic_rag.py
+│   │   │   ├── keyword_rag.py
+│   │   │   └── hybrid_rag.py
 │   │   ├── prompts/        # One separate system prompt per specialist
 │   │   ├── graph.py        # Seven-node LangGraph, orchestration, response generation
-│   │   ├── policy_retrieval.py # TF-IDF RAG retrieval for policy data
+│   │   ├── policy_retrieval.py # Configurable policy RAG strategy dispatcher
 │   │   ├── auth_utils.py   # PBKDF2 hashing and password verification
 │   │   ├── database.py     # SQLite, migrations, starter sessions, demo users
 │   │   └── main.py         # FastAPI auth, agent, session, and chat routes

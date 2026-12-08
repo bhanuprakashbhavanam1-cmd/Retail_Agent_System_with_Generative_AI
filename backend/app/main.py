@@ -202,6 +202,7 @@ def health() -> dict:
         "llm_mode": "gemini" if os.getenv("GEMINI_API_KEY") else "local-demo",
         "gemini_model": os.getenv("GEMINI_MODEL", "gemini-flash-latest"),
         "rag_mode": "chroma" if rag_indexed else "tfidf-sqlite",
+        "rag_strategy": os.getenv("POLICY_RAG_MODEL", "hybrid").strip().lower(),
         "embedding_model": embedding_model_name(),
         "data": get_table_counts(),
     }
@@ -467,6 +468,7 @@ def admin_overview(_: dict = Depends(_require_admin)) -> dict:
         "avg_order_value": round(revenue_row["avg_order"], 2),
         "low_stock_count": low_stock_count,
         "rag_mode": "chroma" if rag_indexed else "tfidf-sqlite",
+        "rag_strategy": os.getenv("POLICY_RAG_MODEL", "hybrid").strip().lower(),
         "embedding_model": embedding_model_name(),
         "orders_by_status": [dict(row) for row in status_rows],
         "chats_by_intent": [dict(row) for row in intent_rows],

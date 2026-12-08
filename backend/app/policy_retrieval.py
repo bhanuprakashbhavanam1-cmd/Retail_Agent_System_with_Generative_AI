@@ -1,8 +1,12 @@
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
+import os
 
-from .chroma import query_intent
-from .database import connect
+from .rag import hybrid_rag, keyword_rag, semantic_rag
+
+RAG_MODELS = {
+    "semantic": semantic_rag.retrieve,
+    "keyword": keyword_rag.retrieve,
+    "hybrid": hybrid_rag.retrieve,
+}
 
 
 def retrieve_policies(
@@ -11,45 +15,10 @@ def retrieve_policies(
     top_k: int = 3,
 ) -> list[dict]:
     intent = "returns" if topics and set(topics) <= {"returns", "refunds"} else "policy"
-    indexed_documents = query_intent(question, intent, top_k)
-    if indexed_documents:
-        return indexed_documents
-
-    with connect() as connection:
-        if topics:
-            placeholders = ",".join("?" for _ in topics)
-            rows = connection.execute(
-                f"SELECT id, topic, details FROM support_policies "
-                f"WHERE topic IN ({placeholders})",
-                topics,
-            ).fetchall()
-        else:
-            rows = connection.execute(
-                "SELECT id, topic, details FROM support_policies"
-            ).fetchall()
-
-    if not rows:
-        return []
-
-    documents = [f"{row['topic']}. {row['details']}" for row in rows]
-    vectors = TfidfVectorizer(
-        analyzer="char_wb",
-        lowercase=True,
-        ngram_range=(3, 5),
-    ).fit_transform([question, *documents])
-    scores = cosine_similarity(vectors[0:1], vectors[1:]).ravel()
-    ranked = sorted(
-        zip(rows, scores),
-        key=lambda item: float(item[1]),
-        reverse=True,
-    )
-    return [
-        {
-            "id": row["id"],
-            "topic": row["topic"],
-            "details": row["details"],
-            "score": round(float(score), 4),
-        }
-        for row, score in ranked[:top_k]
-        if score > 0
-    ]
+    model = os.getenv("POLICY_RAG_MODEL", "hybrid").strip().lower()
+    if model not in RAG_MODELS:
+        choices = ", ".join(sorted(RAG_MODELS))
+        raise ValueError(
+            f"Unsupported POLICY_RAG_MODEL {model!r}. Choose one of: {choices}."
+        )
+    return RAG_MODELS[model](question, intent, top_k, topics)

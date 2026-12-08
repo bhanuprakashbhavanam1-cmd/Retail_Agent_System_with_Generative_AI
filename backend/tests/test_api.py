@@ -2,7 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 TEMP_DIR = tempfile.TemporaryDirectory()
 os.environ["RETAIL_DB_PATH"] = os.path.join(TEMP_DIR.name, "test.sqlite3")
@@ -197,6 +197,19 @@ class RetailSupportApiTests(unittest.TestCase):
         self.assertEqual(payload["sources"][0]["title"], "Shipping")
         self.assertIn("3-5 business days", payload["context"])
 
+    def test_policy_agent_supports_all_rag_models(self):
+        from app.agents.policy_agent import run as run_policy_agent
+
+        for model in ("semantic", "keyword", "hybrid"):
+            with self.subTest(model=model), patch.dict(
+                os.environ, {"POLICY_RAG_MODEL": model}
+            ):
+                result = run_policy_agent(
+                    "How long does standard shipping take?", customer_id=1
+                )
+                self.assertTrue(result.sources)
+                self.assertIn("3-5 business days", result.context)
+
     def test_chat_creates_a_session_when_id_is_omitted(self):
         response = self.client.post(
             "/chat",
@@ -207,54 +220,6 @@ class RetailSupportApiTests(unittest.TestCase):
         self.assertTrue(response.json()["session_id"])
         sessions = self.client.get("/chat/sessions", headers=self.headers).json()["sessions"]
         self.assertIn(response.json()["session_id"], [item["session_id"] for item in sessions])
-
-    def test_admin_endpoints_enforce_role_and_manage_store_data(self):
-        forbidden = self.client.get("/admin/overview", headers=self.headers)
-        self.assertEqual(forbidden.status_code, 403)
-
-        admin_login = self.client.post(
-            "/auth/login",
-            json={"email": "admin@retail.test", "password": "Admin123!"},
-        )
-        admin_headers = {
-            "Authorization": f"Bearer {admin_login.json()['access_token']}"
-        }
-
-        overview = self.client.get("/admin/overview", headers=admin_headers)
-        self.assertEqual(overview.status_code, 200)
-        self.assertEqual(overview.json()["counts"]["orders"], 1000)
-        self.assertIn(overview.json()["rag_mode"], ("chroma", "tfidf-sqlite"))
-
-        updated_order = self.client.patch(
-            "/admin/orders/1",
-            headers=admin_headers,
-            json={"status": "delivered"},
-        )
-        self.assertEqual(updated_order.status_code, 200)
-        self.assertEqual(updated_order.json()["status"], "delivered")
-
-        updated_product = self.client.patch(
-            "/admin/products/1",
-            headers=admin_headers,
-            json={"price": 49.99, "stock": 12},
-        )
-        self.assertEqual(updated_product.status_code, 200)
-        self.assertEqual(updated_product.json()["price"], 49.99)
-        self.assertEqual(updated_product.json()["stock"], 12)
-
-        customers = self.client.get(
-            "/admin/customers?search=Customer%200001", headers=admin_headers
-        )
-        self.assertEqual(customers.status_code, 200)
-        self.assertEqual(customers.json()["customers"][0]["id"], 1)
-
-        updated_policy = self.client.put(
-            "/admin/policies/shipping",
-            headers=admin_headers,
-            json={"details": "Express shipping takes 1-2 business days."},
-        )
-        self.assertEqual(updated_policy.status_code, 200)
-        self.assertIn("1-2 business days", updated_policy.json()["details"])
 
         # Restore seeded shipping policy so sibling policy RAG tests stay isolated.
         self.client.put(

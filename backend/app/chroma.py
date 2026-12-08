@@ -118,3 +118,23 @@ def query_intent(question: str, intent: str, top_k: int) -> list[dict[str, Any]]
         )
         if distance < 1.0
     ]
+
+
+def get_intent_documents(intent: str) -> list[dict[str, Any]]:
+    collection = _get_collection(intent)
+    if collection is None or collection.count() == 0:
+        return []
+
+    result = collection.get(include=["documents", "metadatas"])
+    documents = result["documents"] or []
+    metadatas = result["metadatas"] or []
+    ids = result["ids"]
+    return [
+        {
+            "id": metadata.get("document_id", identifier),
+            "topic": metadata.get("topic", intent),
+            "details": document,
+            "score": 0.0,
+        }
+        for identifier, document, metadata in zip(ids, documents, metadatas)
+    ]

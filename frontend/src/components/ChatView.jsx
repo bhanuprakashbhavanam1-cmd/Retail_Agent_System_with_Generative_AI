@@ -90,6 +90,14 @@ function getEngineName(health) {
   return "local-demo";
 }
 
+function formatRagStrategy(health) {
+  const strategy = health?.rag_strategy
+    ? health.rag_strategy.charAt(0).toUpperCase() + health.rag_strategy.slice(1)
+    : "Hybrid";
+  const index = health?.rag_mode === "chroma" ? "Chroma" : "TF-IDF";
+  return `${strategy} (${index})`;
+}
+
 function SourceBadges({ sources }) {
   if (!Array.isArray(sources) || sources.length === 0) return null;
   return (
@@ -302,6 +310,7 @@ export function ChatView({
   const remainingChars = 2000 - draft.length;
   const activeSession = sessions.find((s) => s.session_id === activeSessionId);
   const engineLabel = getEngineName(health);
+  const ragLabel = formatRagStrategy(health);
 
   const fallbackAgents = [
     { id: "order", name: "Order specialist", endpoint: "/agents/order" },
@@ -531,9 +540,7 @@ export function ChatView({
                       </div>
                       <div className="popover-row">
                         <span>Policy RAG</span>
-                        <strong>
-                          {health.rag_mode === "chroma" ? "Chroma Vector" : "TF-IDF SQLite"}
-                        </strong>
+                        <strong>{ragLabel}</strong>
                       </div>
                       <div className="popover-row">
                         <span>Customers</span>
@@ -611,7 +618,7 @@ export function ChatView({
                     <h1 className="welcome-title">What can I help with?</h1>
                     <p className="welcome-subtitle">
                       Routed through specialized LangGraph support agents for orders,
-                      products, returns, rewards, and hybrid vector/TF-IDF store policies.
+                      products, returns, rewards, and semantic, keyword, or hybrid RAG store policies.
                     </p>
 
                     <div className="starter-pills">
@@ -770,7 +777,7 @@ export function ChatView({
                   <div>
                     <h1 className="admin-title">Agent Workspace</h1>
                     <p className="admin-subtitle">
-                      Call any of the five specialized LangGraph agents directly and inspect retrieved context and RAG sources.
+                      Call any of the five specialized LangGraph agents directly and inspect retrieved context and RAG sources ({ragLabel}).
                     </p>
                   </div>
                 </div>
@@ -910,7 +917,7 @@ export function ChatView({
                   <div>
                     <h1 className="admin-title">Workspace Overview</h1>
                     <p className="admin-subtitle">
-                      Northstar Customer Care — seven-node LangGraph support architecture with session memory, Chroma vector RAG, and TF-IDF policy retrieval.
+                      Northstar Customer Care — seven-node LangGraph support architecture with session memory and selectable semantic, keyword, or hybrid RAG.
                     </p>
                   </div>
                   <button
@@ -925,11 +932,10 @@ export function ChatView({
 
                 <div className="kpi-grid">
                   <div className="kpi-card glass-panel">
-                    <span className="kpi-label">Inference Engine</span>
+                    <span className="kpi-label">Inference & RAG</span>
                     <strong className="kpi-value kpi-value-sm">{engineLabel}</strong>
                     <span className="kpi-meta">
-                      Mode: {health?.llm_mode || "offline"} ·{" "}
-                      {health?.rag_mode === "chroma" ? "Chroma RAG" : "TF-IDF RAG"}
+                      {ragLabel} · {health?.llm_mode || "offline"}
                     </span>
                   </div>
                   <div className="kpi-card glass-panel">
@@ -951,7 +957,9 @@ export function ChatView({
                   <div className="kpi-card glass-panel">
                     <span className="kpi-label">Your Sessions</span>
                     <strong className="kpi-value">{sessions.length}</strong>
-                    <span className="kpi-meta">Customer directory: {health?.data?.customers?.toLocaleString() ?? "—"}</span>
+                    <span className="kpi-meta">
+                      Customer directory: {health?.data?.customers?.toLocaleString() ?? "—"}
+                    </span>
                   </div>
                 </div>
 
@@ -975,6 +983,7 @@ export function ChatView({
                     <h2 className="admin-card-title">Quick Launch</h2>
                     <p className="admin-subtitle" style={{ marginBottom: 16 }}>
                       Start a new streamed LangGraph conversation or test an individual specialist endpoint directly.
+                      {health?.embedding_model ? ` Embeddings: ${health.embedding_model}.` : ""}
                     </p>
                     <div className="overview-actions">
                       <button
