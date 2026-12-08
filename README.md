@@ -70,30 +70,43 @@ flowchart LR
 ### Diagram 3 — Browser, API, and data flow
 
 ```mermaid
+
 sequenceDiagram
     actor Customer
     participant UI as React UI
     participant API as FastAPI
     participant DB as SQLite
     participant Graph as LangGraph
-    participant Model as Gemini (optional)
+    participant Model as Gemini Optional
 
     Customer->>UI: Sign in
     UI->>API: POST /auth/login
-    API->>DB: Verify password hash; create session token hash
-    API-->>UI: Bearer access token
+    API->>DB: Retrieve stored password hash
+    DB-->>API: Return stored password hash
+    API->>API: Verify password hash
+    API->>API: Generate session token
+    API->>DB: Store session token hash
+    API-->>UI: Return Bearer access token
+
     Customer->>UI: Send support question
-    UI->>API: POST /chat/stream + Bearer token
-    API->>DB: Resolve authenticated user/customer
+    UI->>API: POST /chat/stream with Bearer token
+    API->>DB: Resolve authenticated user and customer
+    DB-->>API: Return authenticated customer details
+
     API->>Graph: Invoke graph with customer_id and question
     Graph-->>API: Completed node update
-    API-->>UI: SSE progress event
-    Graph->>DB: Selected specialist reads order/product/policy data
-    Graph->>Model: Generate grounded response if GEMINI_API_KEY is set
-    Model-->>Graph: Answer text
-    Graph-->>API: Final answer, intent, and model mode
-    API-->>UI: SSE final answer event
-    API->>DB: Save question and answer to user's chat history
+    API-->>UI: Send SSE progress event
+
+    Graph->>DB: Read order, product, and policy data
+    DB-->>Graph: Return relevant business data
+
+    Graph->>Model: Generate grounded response if API key is configured
+    Model-->>Graph: Return generated answer
+
+    Graph-->>API: Return final answer, intent, and model mode
+    API-->>UI: Send SSE final answer event
+    API->>DB: Save question and answer to chat history
+    DB-->>API: Confirm chat history saved
 ```
 
 ## Agent reference
