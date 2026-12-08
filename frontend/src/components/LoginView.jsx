@@ -180,6 +180,7 @@ export function LoginView({
           {health ? (
             <span>
               API connected · {formatEngineLabel(health)} ·{" "}
+              {health.rag_mode === "chroma" ? "Chroma Vector RAG" : "TF-IDF RAG"} ·{" "}
               {health.data?.orders?.toLocaleString() ?? "1,000"} orders indexed
             </span>
           ) : (

@@ -530,6 +530,12 @@ export function ChatView({
                         <strong>{engineLabel}</strong>
                       </div>
                       <div className="popover-row">
+                        <span>Policy RAG</span>
+                        <strong>
+                          {health.rag_mode === "chroma" ? "Chroma Vector" : "TF-IDF SQLite"}
+                        </strong>
+                      </div>
+                      <div className="popover-row">
                         <span>Customers</span>
                         <strong>{health.data?.customers?.toLocaleString() ?? "—"}</strong>
                       </div>
@@ -605,7 +611,7 @@ export function ChatView({
                     <h1 className="welcome-title">What can I help with?</h1>
                     <p className="welcome-subtitle">
                       Routed through specialized LangGraph support agents for orders,
-                      products, returns, rewards, and RAG store policies.
+                      products, returns, rewards, and hybrid vector/TF-IDF store policies.
                     </p>
 
                     <div className="starter-pills">
@@ -904,7 +910,7 @@ export function ChatView({
                   <div>
                     <h1 className="admin-title">Workspace Overview</h1>
                     <p className="admin-subtitle">
-                      Northstar Customer Care — seven-node LangGraph support architecture with session memory and TF-IDF policy RAG.
+                      Northstar Customer Care — seven-node LangGraph support architecture with session memory, Chroma vector RAG, and TF-IDF policy retrieval.
                     </p>
                   </div>
                   <button
@@ -922,7 +928,8 @@ export function ChatView({
                     <span className="kpi-label">Inference Engine</span>
                     <strong className="kpi-value kpi-value-sm">{engineLabel}</strong>
                     <span className="kpi-meta">
-                      Mode: {health?.llm_mode || "offline"}
+                      Mode: {health?.llm_mode || "offline"} ·{" "}
+                      {health?.rag_mode === "chroma" ? "Chroma RAG" : "TF-IDF RAG"}
                     </span>
                   </div>
                   <div className="kpi-card glass-panel">

@@ -2,6 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 TEMP_DIR = tempfile.TemporaryDirectory()
 os.environ["RETAIL_DB_PATH"] = os.path.join(TEMP_DIR.name, "test.sqlite3")
@@ -206,6 +207,94 @@ class RetailSupportApiTests(unittest.TestCase):
         self.assertTrue(response.json()["session_id"])
         sessions = self.client.get("/chat/sessions", headers=self.headers).json()["sessions"]
         self.assertIn(response.json()["session_id"], [item["session_id"] for item in sessions])
+
+    def test_admin_endpoints_enforce_role_and_manage_store_data(self):
+        forbidden = self.client.get("/admin/overview", headers=self.headers)
+        self.assertEqual(forbidden.status_code, 403)
+
+        admin_login = self.client.post(
+            "/auth/login",
+            json={"email": "admin@retail.test", "password": "Admin123!"},
+        )
+        admin_headers = {
+            "Authorization": f"Bearer {admin_login.json()['access_token']}"
+        }
+
+        overview = self.client.get("/admin/overview", headers=admin_headers)
+        self.assertEqual(overview.status_code, 200)
+        self.assertEqual(overview.json()["counts"]["orders"], 1000)
+        self.assertIn(overview.json()["rag_mode"], ("chroma", "tfidf-sqlite"))
+
+        updated_order = self.client.patch(
+            "/admin/orders/1",
+            headers=admin_headers,
+            json={"status": "delivered"},
+        )
+        self.assertEqual(updated_order.status_code, 200)
+        self.assertEqual(updated_order.json()["status"], "delivered")
+
+        updated_product = self.client.patch(
+            "/admin/products/1",
+            headers=admin_headers,
+            json={"price": 49.99, "stock": 12},
+        )
+        self.assertEqual(updated_product.status_code, 200)
+        self.assertEqual(updated_product.json()["price"], 49.99)
+        self.assertEqual(updated_product.json()["stock"], 12)
+
+        customers = self.client.get(
+            "/admin/customers?search=Customer%200001", headers=admin_headers
+        )
+        self.assertEqual(customers.status_code, 200)
+        self.assertEqual(customers.json()["customers"][0]["id"], 1)
+
+        updated_policy = self.client.put(
+            "/admin/policies/shipping",
+            headers=admin_headers,
+            json={"details": "Express shipping takes 1-2 business days."},
+        )
+        self.assertEqual(updated_policy.status_code, 200)
+        self.assertIn("1-2 business days", updated_policy.json()["details"])
+
+        # Restore seeded shipping policy so sibling policy RAG tests stay isolated.
+        self.client.put(
+            "/admin/policies/shipping",
+            headers=admin_headers,
+            json={
+                "details": "Standard shipping usually takes 3-5 business days. Tracking is available after dispatch."
+            },
+        )
+
+    def test_gemini_response_agent_uses_configured_model(self):
+        fake_response = MagicMock()
+        fake_response.is_error = False
+        fake_response.json.return_value = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [{"text": "Your Order #1 is shipped."}]
+                    }
+                }
+            ]
+        }
+        fake_client = MagicMock()
+        fake_client.__enter__.return_value = fake_client
+        fake_client.post.return_value = fake_response
+        with patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "AIzaTestKey", "GEMINI_MODEL": "gemini-flash-lite-latest"},
+        ), patch("app.graph.httpx.Client", return_value=fake_client):
+            response = self.client.post(
+                "/chat",
+                headers=self.headers,
+                json={"message": "Where is my latest order?", "session_id": self.session_id},
+            )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["answer"], "Your Order #1 is shipped.")
+        self.assertEqual(payload["llm_mode"], "gemini:gemini-flash-lite-latest")
+        called_url = fake_client.post.call_args.args[0]
+        self.assertIn("gemini-flash-lite-latest:generateContent", called_url)
 
 
 if __name__ == "__main__":
