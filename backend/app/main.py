@@ -5,6 +5,7 @@ import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 from dotenv import load_dotenv
@@ -15,20 +16,27 @@ from starlette.responses import StreamingResponse
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-from .agents import answer_question, stream_question
+from .agents import AGENT_MODULES
+from .graph import answer_question, answer_with_agent, stream_question
 from .auth_utils import verify_password
+from .chroma import has_index
 from .database import connect, get_table_counts, initialize_database
+from .embedding import embedding_model_name
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     initialize_database()
+    if has_index():
+        from .embedding import embed_texts
+
+        embed_texts(["warm up vector retrieval"])
     yield
 
 
 app = FastAPI(
     title="Retail Support Chatbot",
-    description="Seven-node LangGraph support assistant with SQLite demo data and optional Gemini inference.",
+    description="Seven-node LangGraph support assistant with SQLite demo data and optional OpenAI inference.",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -51,6 +59,15 @@ class LoginRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
+    session_id: str | None = None
+
+
+class AgentRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+
+class CreateSessionRequest(BaseModel):
+    title: str = Field(default="New conversation", min_length=1, max_length=80)
 
 
 class OrderStatusUpdate(BaseModel):
@@ -99,12 +116,94 @@ def _require_admin(user: dict = Depends(_current_user)) -> dict:
     return user
 
 
+def _require_owned_session(user: dict, session_id: str) -> dict:
+    with connect() as connection:
+        row = connection.execute(
+            """
+            SELECT session_id, title, created_at, updated_at
+            FROM chat_sessions WHERE session_id = ? AND user_id = ?
+            """,
+            (session_id, user["id"]),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return dict(row)
+
+
+def _resolve_session(user: dict, session_id: str | None, question: str) -> str:
+    if session_id:
+        _require_owned_session(user, session_id)
+        return session_id
+
+    now = datetime.now(timezone.utc).isoformat()
+    title = question.strip()[:77].rstrip()
+    if len(question.strip()) > 77:
+        title += "..."
+    session_id = str(uuid4())
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO chat_sessions (session_id, user_id, title, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (session_id, user["id"], title or "New conversation", now, now),
+        )
+    return session_id
+
+
+def _save_message(
+    user_id: int,
+    session_id: str,
+    question: str,
+    answer: str,
+    intent: str,
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO chat_messages (user_id, session_id, question, answer, intent, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, session_id, question, answer, intent, now),
+        )
+        connection.execute(
+            """
+            UPDATE chat_sessions
+            SET updated_at = ?,
+                title = CASE
+                    WHEN title = 'New conversation' THEN substr(?, 1, 80)
+                    ELSE title
+                END
+            WHERE session_id = ? AND user_id = ?
+            """,
+            (now, question, session_id, user_id),
+        )
+
+
+def _run_independent_agent(agent_name: str, request: AgentRequest, user: dict) -> dict:
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="Question must not be blank.")
+    try:
+        return answer_with_agent(agent_name, user["customer_id"], question)
+    except (httpx.HTTPError, KeyError, IndexError, RuntimeError) as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{agent_name} could not generate a response: {error}",
+        ) from error
+
+
 @app.get("/health")
 def health() -> dict:
+    rag_indexed = has_index()
     return {
         "status": "ok",
-        "llm_mode": "gemini" if os.getenv("GEMINI_API_KEY") else "local-demo",
-        "gemini_model": os.getenv("GEMINI_MODEL", "gemini-flash-latest"),
+        "llm_mode": "openai" if os.getenv("OPENAI_API_KEY") else "local-demo",
+        "openai_model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        "rag_mode": "chroma" if rag_indexed else "tfidf-sqlite",
+        "rag_strategy": os.getenv("POLICY_RAG_MODEL", "hybrid").strip().lower(),
+        "embedding_model": embedding_model_name(),
         "data": get_table_counts(),
     }
 
@@ -144,24 +243,28 @@ def chat(request: ChatRequest, user: dict = Depends(_current_user)) -> dict:
     question = request.message.strip()
     if not question:
         raise HTTPException(status_code=422, detail="Message must not be blank.")
+    session_id = _resolve_session(user, request.session_id, question)
     try:
-        result = answer_question(user["customer_id"], question)
+        result = answer_question(user["customer_id"], question, session_id)
     except (httpx.HTTPError, KeyError, IndexError, RuntimeError) as error:
         raise HTTPException(
             status_code=502,
             detail=f"Chat response could not be generated: {error}",
         ) from error
 
-    created_at = datetime.now(timezone.utc).isoformat()
-    with connect() as connection:
-        connection.execute(
-            """
-            INSERT INTO chat_messages (user_id, question, answer, intent, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (user["id"], question, result["answer"], result["intent"], created_at),
-        )
-    return {"question": question, **result, "created_at": created_at}
+    _save_message(
+        user["id"],
+        session_id,
+        question,
+        result["answer"],
+        result["intent"],
+    )
+    return {
+        "question": question,
+        **result,
+        "session_id": session_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @app.post("/chat/stream")
@@ -169,29 +272,23 @@ def chat_stream(request: ChatRequest, user: dict = Depends(_current_user)):
     question = request.message.strip()
     if not question:
         raise HTTPException(status_code=422, detail="Message must not be blank.")
+    session_id = _resolve_session(user, request.session_id, question)
 
     def events():
         try:
             final_result = None
-            for event in stream_question(user["customer_id"], question):
+            for event in stream_question(user["customer_id"], question, session_id):
                 if event["type"] == "answer":
                     final_result = event
                 yield f"data: {json.dumps(event)}\n\n"
             if final_result is not None:
-                with connect() as connection:
-                    connection.execute(
-                        """
-                        INSERT INTO chat_messages (user_id, question, answer, intent, created_at)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (
-                            user["id"],
-                            question,
-                            final_result["answer"],
-                            final_result["intent"],
-                            datetime.now(timezone.utc).isoformat(),
-                        ),
-                    )
+                _save_message(
+                    user["id"],
+                    session_id,
+                    question,
+                    final_result["answer"],
+                    final_result["intent"],
+                )
         except (httpx.HTTPError, KeyError, IndexError, RuntimeError) as error:
             yield f"data: {json.dumps({'type': 'error', 'detail': str(error)})}\n\n"
 
@@ -202,8 +299,123 @@ def chat_stream(request: ChatRequest, user: dict = Depends(_current_user)):
     )
 
 
+@app.get("/agents")
+def list_agents(user: dict = Depends(_current_user)) -> dict:
+    del user
+    labels = {
+        "order": "Order specialist",
+        "product": "Product specialist",
+        "returns": "Returns specialist",
+        "loyalty": "Loyalty specialist",
+        "policy": "Store policy specialist (RAG)",
+    }
+    return {
+        "agents": [
+            {"id": agent_name, "name": label, "endpoint": f"/agents/{agent_name}"}
+            for agent_name, label in labels.items()
+            if agent_name in AGENT_MODULES
+        ]
+    }
+
+
+@app.post("/agents/order")
+def order_agent(request: AgentRequest, user: dict = Depends(_current_user)) -> dict:
+    return _run_independent_agent("order", request, user)
+
+
+@app.post("/agents/product")
+def product_agent(request: AgentRequest, user: dict = Depends(_current_user)) -> dict:
+    return _run_independent_agent("product", request, user)
+
+
+@app.post("/agents/returns")
+def returns_agent(request: AgentRequest, user: dict = Depends(_current_user)) -> dict:
+    return _run_independent_agent("returns", request, user)
+
+
+@app.post("/agents/loyalty")
+def loyalty_agent(request: AgentRequest, user: dict = Depends(_current_user)) -> dict:
+    return _run_independent_agent("loyalty", request, user)
+
+
+@app.post("/agents/policy")
+def policy_agent(request: AgentRequest, user: dict = Depends(_current_user)) -> dict:
+    return _run_independent_agent("policy", request, user)
+
+
+@app.get("/chat/sessions")
+def list_sessions(user: dict = Depends(_current_user)) -> dict:
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT session_id, title, created_at, updated_at
+            FROM chat_sessions WHERE user_id = ? ORDER BY updated_at DESC
+            """,
+            (user["id"],),
+        ).fetchall()
+    return {"sessions": [dict(row) for row in rows]}
+
+
+@app.post("/chat/sessions")
+def create_session(
+    request: CreateSessionRequest,
+    user: dict = Depends(_current_user),
+) -> dict:
+    title = request.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="Conversation title must not be blank.")
+    session_id = str(uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO chat_sessions (session_id, user_id, title, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (session_id, user["id"], title, now, now),
+        )
+    return {
+        "session_id": session_id,
+        "title": title,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+@app.get("/chat/sessions/{session_id}/messages")
+def session_messages(session_id: str, user: dict = Depends(_current_user)) -> dict:
+    _require_owned_session(user, session_id)
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT question, answer, intent, created_at
+            FROM chat_messages
+            WHERE user_id = ? AND session_id = ?
+            ORDER BY id
+            """,
+            (user["id"], session_id),
+        ).fetchall()
+    return {"session_id": session_id, "messages": [dict(row) for row in rows]}
+
+
+@app.delete("/chat/sessions/{session_id}")
+def delete_session(session_id: str, user: dict = Depends(_current_user)) -> dict:
+    _require_owned_session(user, session_id)
+    with connect() as connection:
+        connection.execute(
+            "DELETE FROM chat_sessions WHERE session_id = ? AND user_id = ?",
+            (session_id, user["id"]),
+        )
+    return {"deleted": True, "session_id": session_id}
+
+
 @app.get("/chat/history")
-def chat_history(user: dict = Depends(_current_user)) -> dict:
+def chat_history(
+    session_id: str | None = None,
+    user: dict = Depends(_current_user),
+) -> dict:
+    if session_id:
+        return session_messages(session_id, user)
     with connect() as connection:
         rows = connection.execute(
             """
@@ -215,18 +427,9 @@ def chat_history(user: dict = Depends(_current_user)) -> dict:
     return {"messages": [dict(row) for row in reversed(rows)]}
 
 
-@app.delete("/chat/history")
-def clear_chat_history(user: dict = Depends(_current_user)) -> dict:
-    with connect() as connection:
-        cursor = connection.execute(
-            "DELETE FROM chat_messages WHERE user_id = ?",
-            (user["id"],),
-        )
-    return {"deleted": cursor.rowcount}
-
-
 @app.get("/admin/overview")
 def admin_overview(_: dict = Depends(_require_admin)) -> dict:
+    rag_indexed = has_index()
     with connect() as connection:
         counts = get_table_counts()
         counts["users"] = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -264,6 +467,9 @@ def admin_overview(_: dict = Depends(_require_admin)) -> dict:
         "total_revenue": round(revenue_row["total_revenue"], 2),
         "avg_order_value": round(revenue_row["avg_order"], 2),
         "low_stock_count": low_stock_count,
+        "rag_mode": "chroma" if rag_indexed else "tfidf-sqlite",
+        "rag_strategy": os.getenv("POLICY_RAG_MODEL", "hybrid").strip().lower(),
+        "embedding_model": embedding_model_name(),
         "orders_by_status": [dict(row) for row in status_rows],
         "chats_by_intent": [dict(row) for row in intent_rows],
         "recent_chats": [dict(row) for row in recent_chats],

@@ -16,6 +16,26 @@ const DEMO_ACCOUNTS = [
   },
 ];
 
+function formatEngineLabel(health) {
+  if (!health) return "Local demo mode";
+  if (health.llm_mode === "openai") {
+    return `OpenAI (${health.openai_model || "gpt-4o-mini"})`;
+  }
+  if (health.llm_mode === "gemini") {
+    return `Gemini (${health.gemini_model})`;
+  }
+  return "Local demo mode";
+}
+
+function formatRagLabel(health) {
+  if (!health) return "";
+  const strategy = health.rag_strategy
+    ? health.rag_strategy.charAt(0).toUpperCase() + health.rag_strategy.slice(1)
+    : "Hybrid";
+  const store = health.rag_mode === "chroma" ? "Chroma" : "TF-IDF";
+  return `${strategy} RAG (${store})`;
+}
+
 export function LoginView({
   onLogin,
   health,
@@ -168,11 +188,8 @@ export function LoginView({
           />
           {health ? (
             <span>
-              API connected ·{" "}
-              {health.llm_mode === "gemini"
-                ? `Gemini (${health.gemini_model})`
-                : "Local demo mode"}{" "}
-              · {health.data?.orders?.toLocaleString() ?? "1,000"} orders indexed
+              API connected · {formatEngineLabel(health)} · {formatRagLabel(health)} ·{" "}
+              {health.data?.orders?.toLocaleString() ?? "1,000"} orders indexed
             </span>
           ) : (
             <span>{healthError || "Connecting to support backend…"}</span>

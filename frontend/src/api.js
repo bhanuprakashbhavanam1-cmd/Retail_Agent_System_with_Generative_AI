@@ -23,6 +23,21 @@ async function parseErrorDetail(response) {
   return `Request failed (${response.status})`;
 }
 
+async function authRequest(token, path, options = {}) {
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...options.headers,
+    },
+  });
+  if (!response.ok) {
+    throw new ApiError(await parseErrorDetail(response), response.status);
+  }
+  return response.json();
+}
+
 export async function fetchHealth() {
   const response = await fetch(`${API_BASE}/health`);
   if (!response.ok) {
@@ -43,54 +58,49 @@ export async function loginRequest(email, password) {
   return response.json();
 }
 
-export async function fetchCurrentUser(token) {
-  const response = await fetch(`${API_BASE}/auth/me`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!response.ok) {
-    throw new ApiError(await parseErrorDetail(response), response.status);
-  }
-  return response.json();
+export function fetchCurrentUser(token) {
+  return authRequest(token, "/auth/me");
 }
 
-export async function fetchChatHistory(token) {
-  const response = await fetch(`${API_BASE}/chat/history`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!response.ok) {
-    throw new ApiError(await parseErrorDetail(response), response.status);
-  }
-  return response.json();
+export function fetchSessions(token) {
+  return authRequest(token, "/chat/sessions");
 }
 
-export async function clearChatHistory(token) {
-  const response = await fetch(`${API_BASE}/chat/history`, {
+export function createSession(token, title = "New conversation") {
+  return authRequest(token, "/chat/sessions", {
+    method: "POST",
+    body: JSON.stringify({ title }),
+  });
+}
+
+export function fetchSessionMessages(token, sessionId) {
+  return authRequest(token, `/chat/sessions/${encodeURIComponent(sessionId)}/messages`);
+}
+
+export function deleteSession(token, sessionId) {
+  return authRequest(token, `/chat/sessions/${encodeURIComponent(sessionId)}`, {
     method: "DELETE",
-    headers: { Authorization: `Bearer ${token}` },
   });
-  if (!response.ok) {
-    throw new ApiError(await parseErrorDetail(response), response.status);
-  }
-  return response.json();
 }
 
-async function adminRequest(token, path, options = {}) {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      ...options.headers,
-    },
+export function fetchChatHistory(token, sessionId = null) {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  return authRequest(token, `/chat/history${query}`);
+}
+
+export function fetchAgents(token) {
+  return authRequest(token, "/agents");
+}
+
+export function runSpecialistAgent(token, agentId, question) {
+  return authRequest(token, `/agents/${encodeURIComponent(agentId)}`, {
+    method: "POST",
+    body: JSON.stringify({ question }),
   });
-  if (!response.ok) {
-    throw new ApiError(await parseErrorDetail(response), response.status);
-  }
-  return response.json();
 }
 
 export function fetchAdminOverview(token) {
-  return adminRequest(token, "/admin/overview");
+  return authRequest(token, "/admin/overview");
 }
 
 export function fetchAdminOrders(token, { search = "", status = "", limit = 25, offset = 0 } = {}) {
@@ -100,11 +110,11 @@ export function fetchAdminOrders(token, { search = "", status = "", limit = 25, 
     limit: String(limit),
     offset: String(offset),
   });
-  return adminRequest(token, `/admin/orders?${params.toString()}`);
+  return authRequest(token, `/admin/orders?${params.toString()}`);
 }
 
 export function updateAdminOrderStatus(token, orderId, status) {
-  return adminRequest(token, `/admin/orders/${orderId}`, {
+  return authRequest(token, `/admin/orders/${orderId}`, {
     method: "PATCH",
     body: JSON.stringify({ status }),
   });
@@ -117,11 +127,11 @@ export function fetchAdminProducts(token, { search = "", category = "", limit = 
     limit: String(limit),
     offset: String(offset),
   });
-  return adminRequest(token, `/admin/products?${params.toString()}`);
+  return authRequest(token, `/admin/products?${params.toString()}`);
 }
 
 export function updateAdminProduct(token, productId, payload) {
-  return adminRequest(token, `/admin/products/${productId}`, {
+  return authRequest(token, `/admin/products/${productId}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
   });
@@ -133,7 +143,7 @@ export function fetchAdminCustomers(token, { search = "", limit = 25, offset = 0
     limit: String(limit),
     offset: String(offset),
   });
-  return adminRequest(token, `/admin/customers?${params.toString()}`);
+  return authRequest(token, `/admin/customers?${params.toString()}`);
 }
 
 export function fetchAdminConversations(token, { search = "", limit = 50 } = {}) {
@@ -141,24 +151,29 @@ export function fetchAdminConversations(token, { search = "", limit = 50 } = {})
     search,
     limit: String(limit),
   });
-  return adminRequest(token, `/admin/conversations?${params.toString()}`);
+  return authRequest(token, `/admin/conversations?${params.toString()}`);
 }
 
 export function updateAdminPolicy(token, topic, details) {
-  return adminRequest(token, `/admin/policies/${encodeURIComponent(topic)}`, {
+  return authRequest(token, `/admin/policies/${encodeURIComponent(topic)}`, {
     method: "PUT",
     body: JSON.stringify({ details }),
   });
 }
 
-export async function streamChatMessage(token, message, { onProgress, onAnswer, signal } = {}) {
+export async function streamChatMessage(
+  token,
+  message,
+  { sessionId = null, onProgress, onAnswer, signal } = {}
+) {
+  const body = sessionId ? { message, session_id: sessionId } : { message };
   const response = await fetch(`${API_BASE}/chat/stream`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify(body),
     signal,
   });
 

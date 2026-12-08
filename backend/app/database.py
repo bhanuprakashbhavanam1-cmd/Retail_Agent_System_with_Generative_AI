@@ -1,8 +1,10 @@
 import os
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
+from uuid import uuid4
 
 from .auth_utils import hash_password
 
@@ -35,6 +37,19 @@ def connect() -> Iterator[sqlite3.Connection]:
 def initialize_database() -> None:
     with connect() as connection:
         connection.executescript(SCHEMA_FILE.read_text(encoding="utf-8"))
+        message_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(chat_messages)")
+        }
+        if "session_id" not in message_columns:
+            connection.execute(
+                "ALTER TABLE chat_messages ADD COLUMN session_id TEXT "
+                "REFERENCES chat_sessions(session_id) ON DELETE CASCADE"
+            )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id "
+            "ON chat_messages(session_id)"
+        )
+
         customer_count = connection.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
         if customer_count == 0:
             connection.executescript(SEED_FILE.read_text(encoding="utf-8"))
@@ -54,6 +69,38 @@ def initialize_database() -> None:
                     VALUES (?, ?, ?, ?)
                     """,
                     (email, hash_password(password), customer_id, role),
+                )
+
+        now = datetime.now(timezone.utc).isoformat()
+        users = connection.execute("SELECT id FROM users").fetchall()
+        for user in users:
+            session = connection.execute(
+                """
+                SELECT session_id FROM chat_sessions
+                WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1
+                """,
+                (user["id"],),
+            ).fetchone()
+            if session is None:
+                session_id = str(uuid4())
+                message_count = connection.execute(
+                    "SELECT COUNT(*) FROM chat_messages WHERE user_id = ?",
+                    (user["id"],),
+                ).fetchone()[0]
+                title = "Previous conversation" if message_count else "New conversation"
+                connection.execute(
+                    """
+                    INSERT INTO chat_sessions (session_id, user_id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (session_id, user["id"], title, now, now),
+                )
+                connection.execute(
+                    """
+                    UPDATE chat_messages SET session_id = ?
+                    WHERE user_id = ? AND session_id IS NULL
+                    """,
+                    (session_id, user["id"]),
                 )
 
 
