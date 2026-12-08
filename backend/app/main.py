@@ -19,12 +19,18 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 from .agents import AGENT_MODULES
 from .graph import answer_question, answer_with_agent, stream_question
 from .auth_utils import verify_password
+from .chroma import has_index
 from .database import connect, get_table_counts, initialize_database
+from .embedding import embedding_model_name
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     initialize_database()
+    if has_index():
+        from .embedding import embed_texts
+
+        embed_texts(["warm up vector retrieval"])
     yield
 
 
@@ -190,10 +196,13 @@ def _run_independent_agent(agent_name: str, request: AgentRequest, user: dict) -
 
 @app.get("/health")
 def health() -> dict:
+    rag_indexed = has_index()
     return {
         "status": "ok",
         "llm_mode": "gemini" if os.getenv("GEMINI_API_KEY") else "local-demo",
         "gemini_model": os.getenv("GEMINI_MODEL", "gemini-flash-latest"),
+        "rag_mode": "chroma" if rag_indexed else "tfidf-sqlite",
+        "embedding_model": embedding_model_name(),
         "data": get_table_counts(),
     }
 
@@ -419,6 +428,7 @@ def chat_history(
 
 @app.get("/admin/overview")
 def admin_overview(_: dict = Depends(_require_admin)) -> dict:
+    rag_indexed = has_index()
     with connect() as connection:
         counts = get_table_counts()
         counts["users"] = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -456,6 +466,8 @@ def admin_overview(_: dict = Depends(_require_admin)) -> dict:
         "total_revenue": round(revenue_row["total_revenue"], 2),
         "avg_order_value": round(revenue_row["avg_order"], 2),
         "low_stock_count": low_stock_count,
+        "rag_mode": "chroma" if rag_indexed else "tfidf-sqlite",
+        "embedding_model": embedding_model_name(),
         "orders_by_status": [dict(row) for row in status_rows],
         "chats_by_intent": [dict(row) for row in intent_rows],
         "recent_chats": [dict(row) for row in recent_chats],

@@ -215,11 +215,11 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-To enable Gemini, add a newly generated Google AI Studio API key (`AIza...`) to `backend/.env`:
+To enable Gemini, add a newly generated key to `backend/.env`:
 
 ```dotenv
 GEMINI_API_KEY=your-new-key
-GEMINI_MODEL=gemini-flash-latest
+GEMINI_MODEL=gemini-flash-lite-latest
 ```
 
 Do not commit or share `.env`; it is excluded from version control. Start FastAPI:
@@ -303,7 +303,7 @@ Tests cover seeded row counts, legacy database migration, invalid login, protect
 | Variable | Default | Description |
 |---|---|---|
 | `GEMINI_API_KEY` | unset | Enables Gemini model-generated responses. Keep secret. |
-| `GEMINI_MODEL` | `gemini-flash-latest` | Gemini model name available to the API account. |
+| `GEMINI_MODEL` | `gemini-flash-lite-latest` | Gemini model name available to the API key. |
 | `RETAIL_DB_PATH` | `backend/data/retail.db` | SQLite file location. |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins. |
 

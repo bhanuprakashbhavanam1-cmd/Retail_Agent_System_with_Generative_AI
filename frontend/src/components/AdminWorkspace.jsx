@@ -504,6 +504,12 @@ export function AdminWorkspace({
                         <strong>{engineLabel}</strong>
                       </div>
                       <div className="popover-row">
+                        <span>Policy RAG</span>
+                        <strong>
+                          {health.rag_mode === "chroma" ? "Chroma Vector" : "TF-IDF SQLite"}
+                        </strong>
+                      </div>
+                      <div className="popover-row">
                         <span>Customers</span>
                         <strong>{health.data?.customers?.toLocaleString() ?? "—"}</strong>
                       </div>
@@ -630,12 +636,16 @@ export function AdminWorkspace({
                       </span>
                     </div>
                     <div className="kpi-card glass-panel">
-                      <span className="kpi-label">Catalog & Stock</span>
+                      <span className="kpi-label">Catalog & RAG</span>
                       <strong className="kpi-value">
                         {overview ? overview.counts.products.toLocaleString() : "—"}
                       </strong>
                       <span className="kpi-meta">
-                        {overview ? `${overview.low_stock_count} low-stock (<15)` : "—"}
+                        {overview
+                          ? `${overview.low_stock_count} low-stock · ${
+                              overview.rag_mode === "chroma" ? "Chroma Vector" : "TF-IDF SQLite"
+                            }`
+                          : "—"}
                       </span>
                     </div>
                   </div>
@@ -1214,7 +1224,11 @@ export function AdminWorkspace({
                     <div>
                       <h1 className="admin-title">Store Policies</h1>
                       <p className="admin-subtitle">
-                        Edit the knowledge base used by Returns and Policy LangGraph RAG agents in real time.
+                        Edit SQLite store policies for TF-IDF retrieval. Active RAG:{" "}
+                        <strong>
+                          {overview?.rag_mode === "chroma" ? "Chroma Vector Index" : "TF-IDF SQLite"}
+                        </strong>
+                        {overview?.embedding_model ? ` (${overview.embedding_model})` : ""}.
                       </p>
                     </div>
                   </div>

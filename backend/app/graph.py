@@ -89,9 +89,10 @@ def _complete_response(
             "local-demo",
         )
 
+    timeout = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "7"))
     with httpx.Client(
         transport=httpx.HTTPTransport(local_address="0.0.0.0"),
-        timeout=30.0,
+        timeout=timeout,
     ) as client:
         response = client.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
