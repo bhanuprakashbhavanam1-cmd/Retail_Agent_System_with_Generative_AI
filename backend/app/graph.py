@@ -79,39 +79,68 @@ def _complete_response(
     context: str,
     system_prompt: str,
 ) -> tuple[str, str]:
-    token = os.getenv("OPENAI_API_KEY")
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    token = os.getenv("GEMINI_API_KEY")
+    model = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
     if not token:
         return (
             f"{context}\n\n"
-            "This response uses the local demo knowledge base. Set OPENAI_API_KEY to enable "
-            "OpenAI model-generated answers.",
+            "This response uses the local demo knowledge base. Set GEMINI_API_KEY to enable "
+            "Gemini model-generated answers.",
             "local-demo",
         )
 
-    response = httpx.post(
-        "https://api.openai.com/v1/chat/completions",
-        headers={"Authorization": f"Bearer {token}"},
-        json={
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": f"Customer question:\n{question}\n\nVerified store context:\n{context}",
+    timeout = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "7"))
+    with httpx.Client(
+        transport=httpx.HTTPTransport(local_address="0.0.0.0"),
+        timeout=timeout,
+    ) as client:
+        response = client.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers={
+                "x-goog-api-key": token,
+                "Content-Type": "application/json",
+            },
+            json={
+                "system_instruction": {
+                    "parts": [{"text": system_prompt}],
                 },
-            ],
-            "temperature": 0.2,
-            "max_tokens": 250,
-        },
-        timeout=float(os.getenv("OPENAI_TIMEOUT_SECONDS", "7")),
-    )
-    response.raise_for_status()
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": (
+                                    f"Customer question:\n{question}\n\n"
+                                    f"Verified store context:\n{context}"
+                                )
+                            }
+                        ],
+                    }
+                ],
+                "generationConfig": {
+                    "temperature": 0.2,
+                    "maxOutputTokens": 512,
+                },
+            },
+        )
+    if response.is_error:
+        detail = None
+        try:
+            detail = response.json().get("error", {}).get("message")
+        except ValueError:
+            detail = None
+        raise RuntimeError(detail or f"Gemini API error ({response.status_code}).")
+
     payload = response.json()
-    answer = payload["choices"][0]["message"]["content"]
+    parts = payload["candidates"][0]["content"]["parts"]
+    answer = "".join(
+        part.get("text", "")
+        for part in parts
+        if isinstance(part, dict) and not part.get("thought")
+    )
     if not isinstance(answer, str) or not answer.strip():
-        raise RuntimeError("OpenAI returned an empty chat response.")
-    return answer.strip(), f"openai:{model}"
+        raise RuntimeError("Gemini returned an empty chat response.")
+    return answer.strip(), f"gemini:{model}"
 
 
 def _response_agent(state: SupportState) -> dict[str, str]:

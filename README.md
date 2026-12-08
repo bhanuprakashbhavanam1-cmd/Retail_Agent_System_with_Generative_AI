@@ -1,6 +1,6 @@
 # Northstar Retail Support Chatbot
 
-A runnable retail customer-support demo built with React, FastAPI, LangGraph, and SQLite. It routes questions to one of five specialized support agents, then generates a grounded answer with OpenAI when configured. Without an API key, it uses the local database/policy context and explicitly labels the response as demo mode.
+A runnable retail customer-support demo built with React, FastAPI, LangGraph, and SQLite. It routes questions to one of five specialized support agents, then generates a grounded answer with Google Gemini when configured. Without an API key, it uses the local database/policy context and explicitly labels the response as demo mode.
 
 ## Contents
 
@@ -27,7 +27,7 @@ A runnable retail customer-support demo built with React, FastAPI, LangGraph, an
 - Policy and returns agents retrieve relevant documents using selectable semantic, keyword, or hybrid RAG strategies, then pass policy text and source references to the answer generator.
 - Separate authenticated FastAPI endpoints to call each specialist directly.
 - The frontend opens directly into the authenticated support workspace after session validation and shows a clear loading/error state instead of briefly reverting to the login form.
-- Optional OpenAI Chat Completions responses; local demo responses work without an API key.
+- Optional Gemini `generateContent` responses; local demo responses work without an API key.
 - SQL scripts that generate exactly 1,000 customers, 1,000 products, 1,000 orders, and 1,000 order items.
 
 ## Architecture
@@ -70,6 +70,7 @@ flowchart LR
 ### Diagram 3 — Browser, API, and data flow
 
 ```mermaid
+
 sequenceDiagram
     actor Customer
     participant UI as React UI
@@ -77,29 +78,49 @@ sequenceDiagram
     participant DB as SQLite
     participant Graph as LangGraph
     participant RAG as Chroma / TF-IDF
-    participant Model as OpenAI (optional)
+    participant Model as Gemini (optional)
 
     Customer->>UI: Sign in
     UI->>API: POST /auth/login
-    API->>DB: Verify password hash; store token hash
-    API-->>UI: Bearer access token
+    API->>DB: Verify password hash
+    API->>DB: Store token hash
+    API-->>UI: Return Bearer access token
+
     Customer->>UI: Send support question
-    UI->>API: POST /chat/stream + Bearer token (optional session_id)
-    API->>DB: Resolve user and validate/create chat session
-    API->>Graph: Stream graph with customer_id, question, session_id
+    UI->>API: POST /chat/stream with Bearer token
+    Note over UI,API: Optional session_id
+
+    API->>DB: Resolve user
+    API->>DB: Validate or create chat session
+    API->>Graph: Stream graph with customer_id, question and session_id
+
     Graph-->>API: Node update (intent_agent)
     API-->>UI: SSE progress event
-    Graph->>DB: Order/product specialist reads SQLite (if selected)
-    Graph->>RAG: Policy/returns specialist retrieves passages & sources (if selected)
+
+    opt Order or product specialist selected
+        Graph->>DB: Read order or product data
+    end
+
+    opt Policy or returns specialist selected
+        Graph->>RAG: Retrieve relevant passages and sources
+    end
+
     Graph-->>API: Node update (selected specialist)
     API-->>UI: SSE progress event
-    Graph->>Model: Generate grounded response if OPENAI_API_KEY is set
-    Model-->>Graph: Answer text
+
+    opt GEMINI_API_KEY is configured
+        Graph->>Model: Generate grounded response
+        Model-->>Graph: Return answer text
+    end
+
     Graph-->>API: Node update (response_agent)
     API-->>UI: SSE progress event
-    Graph-->>API: Final answer, intent, agent, sources, model mode, session_id
+
+    Graph-->>API: Final answer, intent, agent, sources, model mode and session_id
     API-->>UI: SSE final answer event
-    API->>DB: Save message to session_id and update chat_sessions
+
+    API->>DB: Save message to session_id
+    API->>DB: Update chat_sessions
 ```
 
 ## Agent reference
@@ -119,7 +140,7 @@ All nodes receive the current `SupportState`; the table lists the fields each no
 | `system_prompt` | `str` | The selected specialist's prompt template. |
 | `sources` | `list[dict]` | Retrieved database source references, including policy relevance scores. |
 | `answer` | `str` | Final customer-facing response. |
-| `llm_mode` | `str` | `local-demo` or `openai:<model>`. |
+| `llm_mode` | `str` | `local-demo` or `gemini:<model>`. |
 
 ### Node-by-node inputs and outputs
 
@@ -131,7 +152,7 @@ All nodes receive the current `SupportState`; the table lists the fields each no
 | `returns_agent` — Returns specialist | `question` | `agent_name`, `context`, `system_prompt`, `sources` | Retrieves relevant return/refund passages from SQLite with the TF-IDF RAG retriever. The prompt requires the answer to stay within those passages. |
 | `loyalty_agent` — Loyalty specialist | No specialist-specific fields | `agent_name`, `context`, `system_prompt`, `sources` | States that loyalty balances are not implemented in the demo and instructs the response writer not to invent points. |
 | `policy_agent` — Store-policy specialist | `question` | `agent_name`, `context`, `system_prompt`, `sources` | Retrieves relevant shipping, returns, refunds, payments, or contact policy passages with the same TF-IDF RAG retriever. It is also the fallback branch for general questions. |
-| `response_agent` — Response writer | `question`, `context`, `system_prompt` | `answer`, `llm_mode` | With `OPENAI_API_KEY`, sends the selected specialist prompt, question, and retrieved context to the configured OpenAI chat model. Without a key, produces an explicitly labelled local knowledge-base response. Provider errors are surfaced; they do not silently fall back. |
+| `response_agent` — Response writer | `question`, `context`, `system_prompt` | `answer`, `llm_mode` | With `GEMINI_API_KEY`, sends the selected specialist prompt, question, and retrieved context to the configured Gemini model. Without a key, produces an explicitly labelled local knowledge-base response. Provider errors are surfaced; they do not silently fall back. |
 
 **Per-turn execution:** router → one specialist → response writer. There are seven registered graph nodes, not seven model calls per message. The router and specialist implementations use application logic/SQLite; only the response writer calls the configured language model.
 
@@ -221,7 +242,7 @@ The response contains `agent`, `answer`, `context`, `sources`, and `llm_mode`. A
 - Python 3.10+
 - Node.js 18+ and npm
 - Python dependencies in `backend/requirements.txt`, including scikit-learn, ChromaDB, pypdf, and sentence-transformers for policy RAG
-- OpenAI API key only if model-generated responses are desired
+- Gemini API key only if model-generated responses are desired
 
 Open two PowerShell terminals from the project folder.
 
@@ -235,11 +256,11 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-To enable OpenAI, add a newly generated key to `backend/.env`:
+To enable Gemini, add a newly generated Google AI Studio API key (`AIza...`) to `backend/.env`:
 
 ```dotenv
-OPENAI_API_KEY=your-new-key
-OPENAI_MODEL=gpt-4o-mini
+GEMINI_API_KEY=your-new-key
+GEMINI_MODEL=gemini-flash-lite-latest
 ```
 
 Do not commit or share `.env`; it is excluded from version control. Start FastAPI:
@@ -290,7 +311,7 @@ Both accounts are development fixtures; they are not production credentials.
 | `POST` | `/chat/stream` | Bearer | Run one chat turn and stream node progress plus the final answer as SSE. |
 | `GET` | `/chat/history` | Bearer | Return recent messages; optional `session_id` scopes history to one conversation. |
 
-Chat POST endpoints accept `{"message":"...","session_id":"<uuid>"}`; the `session_id` can be omitted to create a conversation automatically. Direct agent endpoints accept `{"question":"..."}`. Messages/questions must contain 1–2,000 characters. Protected endpoints require `Authorization: Bearer <access_token>`. Login failures return `401`; requests for another user's conversation return `404`; upstream OpenAI errors on JSON endpoints return `502`, while streaming errors are sent as an SSE `error` event.
+Chat POST endpoints accept `{"message":"...","session_id":"<uuid>"}`; the `session_id` can be omitted to create a conversation automatically. Direct agent endpoints accept `{"question":"..."}`. Messages/questions must contain 1–2,000 characters. Protected endpoints require `Authorization: Bearer <access_token>`. Login failures return `401`; requests for another user's conversation return `404`; upstream Gemini errors on JSON endpoints return `502`, while streaming errors are sent as an SSE `error` event.
 
 ## Database and seed data
 
@@ -322,15 +343,16 @@ Tests cover seeded row counts, legacy database migration, invalid login, protect
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENAI_API_KEY` | unset | Enables OpenAI model-generated responses. Keep secret. |
-| `OPENAI_MODEL` | `gpt-4o-mini` | Chat model name available to the API account. |
+| `GEMINI_API_KEY` | unset | Enables Gemini model-generated responses. Keep secret. |
+| `GEMINI_MODEL` | `gemini-flash-latest` | Gemini model name available to the API key. |
+| `GEMINI_TIMEOUT_SECONDS` | `7` | Upstream Gemini request timeout in seconds. |
 | `RETAIL_DB_PATH` | `backend/data/retail.db` | SQLite file location. |
 | `POLICY_RAG_MODEL` | `hybrid` | Policy retrieval strategy: `semantic`, `keyword`, or `hybrid`. |
 | `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Sentence-transformers model used to embed and query policy PDFs. |
 | `CHROMA_PERSIST_DIRECTORY` | `backend/data/chroma` | Persistent Chroma vector-index directory. |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins. |
 
-`backend/.env.example` lists the supported settings. The application sends the OpenAI key only to `https://api.openai.com/v1/chat/completions`. If the key is absent, `/health` reports `local-demo`; with a key, it reports `openai`.
+`backend/.env.example` lists the supported settings. The application sends the Gemini key only to `https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`. If the key is absent, `/health` reports `local-demo`; with a key, it reports `gemini`.
 
 ## Project layout
 

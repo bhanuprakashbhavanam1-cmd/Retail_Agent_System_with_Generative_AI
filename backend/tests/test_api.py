@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 TEMP_DIR = tempfile.TemporaryDirectory()
 os.environ["RETAIL_DB_PATH"] = os.path.join(TEMP_DIR.name, "test.sqlite3")
-os.environ["OPENAI_API_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
 
 from fastapi.testclient import TestClient
 

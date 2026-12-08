@@ -36,7 +36,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="Retail Support Chatbot",
-    description="Seven-node LangGraph support assistant with SQLite demo data and optional OpenAI inference.",
+    description="Seven-node LangGraph support assistant with SQLite demo data and optional Gemini inference.",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -199,8 +199,8 @@ def health() -> dict:
     rag_indexed = has_index()
     return {
         "status": "ok",
-        "llm_mode": "openai" if os.getenv("OPENAI_API_KEY") else "local-demo",
-        "openai_model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        "llm_mode": "gemini" if os.getenv("GEMINI_API_KEY") else "local-demo",
+        "gemini_model": os.getenv("GEMINI_MODEL", "gemini-flash-latest"),
         "rag_mode": "chroma" if rag_indexed else "tfidf-sqlite",
         "rag_strategy": os.getenv("POLICY_RAG_MODEL", "hybrid").strip().lower(),
         "embedding_model": embedding_model_name(),
